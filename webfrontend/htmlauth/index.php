@@ -1,7 +1,7 @@
 <?php
 /**
  * Alexa NG - Oberflaeche
- * Reiter: Einstellungen | Amazon-Anmeldung | Geraete | MQTT | Einbindung in Loxone | Test | Logdateien
+ * Reiter: Einstellungen | Schaubild | Amazon-Anmeldung | Geraete | MQTT | Einbindung in Loxone | Test | Logdateien
  *
  * BAUVORSCHRIFT (Regeln/03): Bibliothek, Konfiguration, Wachposten,
  * Reiterwahl, ALLE Handler samt Downloads und Umleitung, erst dann
@@ -10,6 +10,10 @@
  * gelesen). Geheimnisse reisen nie mit und stehen nie im Formular.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('gruppe_geraete' => 1, 'gruppe_name' => 1, 'hue_l_aktiv' => 1, 'hue_l_art' => 1, 'hue_l_frei' => 1,
+    'hue_l_id' => 1, 'hue_l_kuerzel' => 1, 'hue_l_name' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1,
+    'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 
@@ -277,7 +281,7 @@ function ax_ui_hue_lampen(array $alt)
 }
 
 /* Drei Stellen gehoeren zusammen: Reiterleiste, Bereiche, diese Positivliste. */
-$ax_muster = '/^tab-(settings|echos|befehle|hue|amazon|geraete|mqtt|loxone|test|log)$/';
+$ax_muster = '/^tab-(settings|schaubild|echos|befehle|hue|amazon|geraete|mqtt|loxone|test|log)\z/';
 $ax_methode = isset($_SERVER['REQUEST_METHOD']) ? (string) $_SERVER['REQUEST_METHOD'] : 'GET';
 $ax_post = ($ax_methode === 'POST');
 $ax_tab = ($ax_post && isset($_POST['activetab']) && is_string($_POST['activetab']) && preg_match($ax_muster, $_POST['activetab']))
@@ -296,6 +300,15 @@ $ax_cfg = ax_config();
 if ($ax_post && !ax_formtoken_ok($ax_cfg)) {
     $ax_post = false;
     ax_ui_umleiten($ax_datadir, $ax_tab, array('fehler' => ax_t('MELDUNG.FORMTOKEN')));
+}
+
+/* ---------------- Schaubild (schaubild.php, schaubild_linie.php) ---------------- */
+$ax_sb = require __DIR__ . '/schaubild_linie.php';
+$ax_sb_felder = '<input data-role="none" type="hidden" name="formtoken" value="' . ax_e(ax_formtoken($ax_cfg)) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if (!$ax_post) { schaubild_abruf($ax_sb, $ax_sb_felder); }
+if ($ax_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($ax_sb_ok, $ax_sb_satz) = schaubild_absenden($ax_sb, $_POST);
+    ax_ui_umleiten($ax_datadir, 'tab-schaubild', array($ax_sb_ok ? 'meldung' : 'fehler' => $ax_sb_satz));
 }
 
 /* ---------------- Downloads (vor lbheader, ohne Umleitung) ---------------- */
@@ -1024,7 +1037,7 @@ if ($ax_post && sicherung_lade_eingang($_POST) !== '') {
         ax_ui_umleiten($ax_datadir, $ax_tab, array('fehler' => sicherung_t('K_LADE_HAKEN_FEHLT', $ax_lb)));
     }
     $ax_ld = ax_lade_roh();
-    $ax_lv = ax_config();
+    $ax_lv = ax_lade_verwendet();
     $ax_un = array();
     if ($ax_ld !== null) {
         list($ax_lneu, $ax_un) = sicherung_lade_uebernehmen_stand($ax_ld, $ax_lv, sicherung_lade_beanstandungen($ax_lb, $ax_ld, $ax_lv));
@@ -1147,6 +1160,14 @@ if (class_exists('LBWeb', false)) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES <button> mit eigenem
    Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse Schrift
    auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. Die
@@ -1287,6 +1308,7 @@ $ax_kopf_dienst = empty($ax_cfg['befehle_mqtt_ein']) ? false : ax_dienst_status(
 
 <div class="sm-tabs">
     <a class="sm-tab<?= $ax_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings" href="index.php?form=settings"><?= ax_e(ax_t('REITER.EINSTELLUNGEN')) ?></a>
+    <a class="sm-tab<?= $ax_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild" href="index.php?form=schaubild"><?= ax_e(ax_t('SCHAUBILD.REITER')) ?></a>
     <a class="sm-tab<?= $ax_tab === 'tab-echos' ? ' sm-active' : '' ?>" data-ziel="tab-echos" href="index.php?form=echos"><?= ax_e(ax_t('REITER.ECHOS')) ?></a>
     <a class="sm-tab<?= $ax_tab === 'tab-befehle' ? ' sm-active' : '' ?>" data-ziel="tab-befehle" href="index.php?form=befehle"><?= ax_e(ax_t('REITER.BEFEHLE')) ?></a>
     <a class="sm-tab<?= $ax_tab === 'tab-hue' ? ' sm-active' : '' ?>" data-ziel="tab-hue" href="index.php?form=hue"><?= ax_e(ax_t('REITER.HUE')) ?></a>
@@ -1693,6 +1715,12 @@ $ax_hl_n = min($ax_hl_n, AX_HUE_LAMPEN_MAX + 3);
 </div>
 <div class="sm-small"><?= ax_e(ax_t('AMZ.ABMELDEN_HILFE')) ?></div>
 </form>
+</div>
+
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= $ax_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= ax_e(ax_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($ax_sb, $ax_sb_felder) ?>
 </div>
 
 <!-- ================= Reiter: Geraete ================= -->
@@ -2339,6 +2367,8 @@ list($ax_s, $ax_a) = ax_pruef_reiter($ax_quelle, $ax_muster);
 $ax_zeile($ax_s, ax_t('TEST.F_REITER'), $ax_a);
 list($ax_s, $ax_a) = ax_pruef_formulare($ax_quelle);
 $ax_zeile($ax_s, ax_t('TEST.F_FORMULARE'), $ax_a);
+list($ax_s, $ax_a) = schaubild_pruefzeile($ax_sb);
+$ax_zeile($ax_s, ax_t('SCHAUBILD.PRUEFUNG'), $ax_a);
 list($ax_s, $ax_a) = ax_pruef_themen();
 $ax_zeile($ax_s, ax_t('TEST.F_THEMEN'), $ax_a);
 list($ax_s, $ax_a) = ax_pruef_vorlagen($ax_cfg);
@@ -2796,6 +2826,7 @@ if ($ax_hsz !== null) { $ax_hue_zeilen[] = array(ax_t('TEST.F_HUE_SUCHE_AUSGELOE
     activate(<?= json_encode($ax_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if (class_exists('LBWeb', false)) {
     LBWeb::lbfooter();

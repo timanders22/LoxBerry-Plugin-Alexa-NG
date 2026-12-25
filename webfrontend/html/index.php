@@ -26,6 +26,8 @@
  * eine Protokollzeile mit der Adresse des Anrufers, nie mit dem Token.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 
@@ -49,6 +51,7 @@ try {
         ax_ende_roh(500, 'ALEXANG;OK=0;GRUND=BIBLIOTHEK_FEHLT');
     }
     require_once $ax_lib;
+    schaubild_band_http('aktion', array('geraet', 'wert', 'name', 'zone', 'nr'), array('status', 'geraete', 'selftest'));
     ax_nur_lesen(true);
 
     /* Parameter einmal zentral: nur GET und POST, erst is_string, dann Laenge. */
@@ -124,8 +127,8 @@ try {
         ax_log_wenn_neu('gesperrt_' . $ax_wer, 'WARN', 'Endpunkt: ' . $ax_wer . ' ist nach ' . AX_FEHLVERSUCHE . ' Fehlversuchen eine Stunde gesperrt.', 900);
         ax_ende_roh(429, ax_zeile($K, array('OK' => 0, 'ERR' => 'GESPERRT', 'GRUND' => 'GESPERRT')));
     }
-    $ax_ist_akt = ($ax_ist !== '' && $ax_akt !== '' && hash_equals($ax_akt, $ax_ist));
-    $ax_ist_sprech = ($ax_ist !== '' && $ax_sprech !== '' && hash_equals($ax_sprech, $ax_ist));
+    $ax_ist_akt = ($ax_ist !== '' && $ax_akt !== '' && schaubild_band_frei(hash_equals($ax_akt, $ax_ist)));
+    $ax_ist_sprech = ($ax_ist !== '' && $ax_sprech !== '' && schaubild_band_frei(hash_equals($ax_sprech, $ax_ist)));
     if (!$ax_ist_akt && !$ax_ist_sprech) {
         ax_fehlversuch($ax_wer, true);
         ax_log_wenn_neu('token_' . $ax_wer, 'WARN', 'Endpunkt: ' . $ax_aktion . ' von ' . $ax_wer . ' - Token fehlt oder falsch (Laenge '

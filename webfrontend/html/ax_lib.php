@@ -6,6 +6,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * Laden nur Funktionen an und antwortet bei direktem Aufruf mit 403. Die Beschreibung dieser Linie steht in
  * ax_sicherung_beschreibung(). */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.0.26, Regeln/07)
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
 /**
@@ -357,6 +358,7 @@ function ax_vorgaben()
         // MQTT ab Werk an (Hausstandard); der Befehlseingang ab Werk aus.
         'mqtt_ein' => 1,
         'mqtt_praefix' => 'alexang',
+        'schaubild' => schaubild_vorgaben(),
         'befehle_mqtt_ein' => 0,
         // Gruppe 6a (1.0.6): zweiter Haken der Befehlsbruecke "Echos ueber MQTT steuern" (Ansagen, Lautstaerke,
         // Radio, Routinen; ab Werk aus). Fehlt er in einer bestehenden Konfiguration, gilt befehle_mqtt_ein
@@ -556,6 +558,10 @@ function ax_wert_pruefen($schluessel, $wert, &$grund = '')
         case 'textbefehl_ein':
         case 'neuabgleich_offline_ein':     // 1.0.24
             return $schalter($wert);
+        case 'schaubild':
+            $m = schaubild_block_pruefen($wert);
+            if ($m) { $grund = schaubild_t($m[0], array('t' => 'ax_t')); return null; }
+            return $wert;
         case 'bremse_fenster_s': return $zahl($wert, 0, 3600);
         case 'mindestabstand_s': return $zahl($wert, 0, 600);
         case 'stundengrenze':    return $zahl($wert, 10, 240);
@@ -831,12 +837,20 @@ function ax_lade_b($maskiert = true)
     return $b;
 }
 
+/** Der verwendete Stand mit dem Sprachblock, wie er im Betrieb gilt (ein ungueltiger als 'aus'). */
+function ax_lade_verwendet($cfg = null)
+{
+    if (!is_array($cfg)) { $cfg = ax_config(); }
+    if (is_array($cfg) && array_key_exists('tts', $cfg)) { $cfg['tts'] = ax_tts($cfg); }
+    return $cfg;
+}
+
 /** Die Lade-Beanstandungen: rohe Dateiwerte gegen den verwendeten Stand ($cfg, sonst ax_config()). */
 function ax_lade_beanstandungen($cfg = null, $maskiert = true)
 {
     $d = ax_lade_roh();
     if ($d === null) { return array(); }
-    return sicherung_lade_beanstandungen(ax_lade_b($maskiert), $d, is_array($cfg) ? $cfg : ax_config());
+    return sicherung_lade_beanstandungen(ax_lade_b($maskiert), $d, ax_lade_verwendet($cfg));
 }
 
 /** Vor dem Schreiben: jedes beanstandete Feld, das $cfg nicht geaendert hat, bekommt seinen Dateiwert zurueck. */
@@ -844,7 +858,7 @@ function ax_lade_behalten(array $cfg)
 {
     $d = ax_lade_roh();
     if ($d === null) { return $cfg; }
-    $v = ax_config();
+    $v = ax_lade_verwendet();
     list($cfg, ) = sicherung_lade_behalten($cfg, $d, $v, sicherung_lade_beanstandungen(ax_lade_b(false), $d, $v));
     return $cfg;
 }
@@ -1672,14 +1686,6 @@ function ax_uhr_merken(array $r)
     $p = ax_paths();
     if ($p['lbhome'] === '') { return; }
     uhr_merken($p['datadir'], (int) $r['datum'], (int) $r['dauer_ms'], 'alexa.' . AX_DOMAIN);   // Uhrmodul (Frage 95)
-}
-
-/** 1.0.20: die zuletzt gemessene Abweichung, oder null. */
-function ax_uhr_lesen()
-{
-    $p = ax_paths();
-    $d = uhr_lesen($p['datadir']);   // Uhrmodul (Frage 95)
-    return is_array($d) ? array('abweichung_s' => $d['abweichung_s'], 'zeit' => $d['zeit']) : null;
 }
 
 /**
@@ -6767,6 +6773,7 @@ function ax_sicherung_beschreibung($mit_amazon = false)
         'ansage_regeln' => sicherung_block(array_keys(ansage_regeln_vorgaben())),
         'ansage_haken' => sicherung_block(array('abgelaufen')),
         'meldung'      => meld_sicherung_knoten(ax_ansage_anlaesse(), ax_meld_k()),     // 1.0.26
+        'schaubild'    => schaubild_sicherung_knoten(array('t' => 'ax_t')),
         'gruppen' => sicherung_liste(array('name', 'geraete'), 'name'),
         'hue_lampen' => sicherung_liste(array('id', 'name', 'art', 'kuerzel', 'frei', 'aktiv'), 'id'),
         'textbefehle_frei' => sicherung_liste(array('name', 'text'), 'name'),
