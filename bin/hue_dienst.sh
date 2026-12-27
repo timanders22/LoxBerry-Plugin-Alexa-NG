@@ -107,7 +107,7 @@ if [ -f "$MARKE" ]; then
     # 1.0.22 (Bauart befehlsbruecke.sh 1.0.1, B3; wie cron.05min): leere oder ungueltige Uhr - die Marke gilt, geschlossen
     # ausfallen. Bis 1.0.21 rechnete das Skript mit der leeren Zahl weiter.
     case "$jetzt" in ''|*[!0-9]*|0) echo "Aktualisierung laeuft - die Hue-Probe startet danach."; exit 0 ;; esac
-    if [ $((jetzt - seit)) -lt 3600 ] && [ "$seit" -le "$jetzt" ]; then
+    if [ $((jetzt - seit)) -lt 3600 ] && [ "$seit" -le $((jetzt + 300)) ]; then
         echo "Aktualisierung laeuft - die Hue-Probe startet danach."; exit 0
     fi
 fi

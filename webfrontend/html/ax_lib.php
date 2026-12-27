@@ -9,6 +9,7 @@ require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.0.26, Regeln/07)
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
+require_once __DIR__ . '/gesund.php';
 /**
  * Alexa NG - gemeinsame Bibliothek (Oberflaeche, Endpunkt, Takt, Befehlsabo)
  *
@@ -383,7 +384,7 @@ function ax_config_roh($datei = null)
     if (!is_file($datei)) { return array(null, 'fehlt'); }
     $roh = @file_get_contents($datei);
     if ($roh === false) { return array(null, 'kaputt'); }
-    $roh = trim($roh);
+    $roh = trim($roh, " \t\r\n");
     if ($roh === '' || $roh === '{}' || $roh === '[]') { return array(array(), 'leer'); }
     $d = json_decode($roh, true);
     if (!is_array($d) || ($d !== array() && array_keys($d) === range(0, count($d) - 1))) {
@@ -949,15 +950,15 @@ function ax_config_heilen($token_anlegen = false)
         if ($zustand === 'ok' && $roh) {
             $roh['sprechtoken'] = $zroh['sprechtoken'];
             $roh['aktionstoken'] = $zroh['aktionstoken'];
-            $inhalt = $roh;
+            $gut = ax_write_json($p['config'], $roh, 0600);
             $meld[] = ax_t('MELDUNG.CFG_TOKEN_AUS_ZWEIT');
             $erst['schritte'][] = 'token_aus_zweit';
         } else {
-            $inhalt = $zroh;
+            $gut = ax_write_atomic($p['config'], (string) @file_get_contents($p['backup']), 0600);
             $meld[] = ax_t('MELDUNG.CFG_AUS_ZWEIT');
             $erst['schritte'][] = 'aus_zweit';
         }
-        if (!ax_write_json($p['config'], $inhalt, 0600)) {
+        if (!$gut) {
             $meld[] = sprintf(ax_t('MELDUNG.SPEICHERN_FEHL'), $p['config']);
         }
         list($roh, $zustand) = ax_config_roh($p['config']);
@@ -996,7 +997,7 @@ function ax_config_heilen($token_anlegen = false)
             }
         }
     }
-    foreach ($meld as $m) { ax_log('INFO', 'Konfiguration: ' . strip_tags($m)); }
+    if ($meld) { ax_log('INFO', 'Konfiguration: ' . strip_tags(implode(' ', $meld))); }
     ax_config_erstbefund($erst);
     ax_config();
     $lage = ax_config_lage();
@@ -1104,12 +1105,12 @@ function ax_amazon_speichern(array $a)
     return true;
 }
 
-/** Anmeldung oertlich loeschen: Datei, Zweitschrift, Sitzung, Befund. */
+/** Anmeldung oertlich loeschen: Zweitschrift zuerst (sonst holte der Takt sie zurueck), Datei, Sitzung, Befund. */
 function ax_amazon_loeschen()
 {
     $p = ax_paths();
     $weg = 0;
-    foreach (array($p['amazon'], $p['backup_amz'], $p['datadir'] . '/sitzung.json',
+    foreach (array($p['backup_amz'], $p['amazon'], $p['amazon'] . '.kaputt', $p['datadir'] . '/sitzung.json',
                    $p['datadir'] . '/anmeldung.json', $p['datadir'] . '/pkce.json') as $f) {
         if (is_file($f)) {
             // Ueberschreiben vor dem Loeschen erschwert das Wiederfinden - auf
@@ -1123,19 +1124,35 @@ function ax_amazon_loeschen()
     return !is_file($p['amazon']) && !is_file($p['backup_amz']);
 }
 
-/** Die Zweitschrift der Anmeldung zurueckholen (Oberflaeche, Takt). */
+/** Die Zweitschrift der Anmeldung im Wortlaut; '' ohne brauchbares Token. */
+function ax_amazon_zweitschrift()
+{
+    $p = ax_paths();
+    $d = ax_json_lesen($p['backup_amz']);
+    if (!isset($d['refresh_token']) || !ax_refresh_form_ok($d['refresh_token'])) { return ''; }
+    return (string) @file_get_contents($p['backup_amz']);
+}
+
+/** Fehlt die Anmeldung oder ist sie unbrauchbar, die Zweitschrift zurueckholen (Oberflaeche, Takt). */
 function ax_amazon_heilen()
 {
     $p = ax_paths();
-    if (is_file($p['amazon']) || !is_file($p['backup_amz'])) { return ''; }
-    $d = ax_json_lesen($p['backup_amz']);
-    if (!is_array($d) || !isset($d['refresh_token']) || !ax_refresh_form_ok($d['refresh_token'])) { return ''; }
-    $js = @file_get_contents($p['backup_amz']);
-    if ($js !== false && ax_write_atomic($p['amazon'], $js, 0600)) {
-        ax_log('INFO', 'Anmeldung: aus der Zweitschrift wiederhergestellt.');
-        return ax_t('MELDUNG.AMZ_AUS_ZWEIT');
+    clearstatcache(true, $p['amazon']);
+    $da = is_file($p['amazon']);
+    if (ax_amazon() || ($da && !is_readable($p['amazon'])) || ax_nur_lesen() || ax_marke_liegt()) { return ''; }
+    $js = ax_amazon_zweitschrift();
+    if ($js === '') { return ''; }
+    $kaputt = $p['amazon'] . '.kaputt';
+    $weg = $da && !in_array(trim((string) @file_get_contents($p['amazon']), " \t\r\n"), array('', '{}', '[]'), true)
+        && @rename($p['amazon'], $kaputt);
+    if ($weg) { @chmod($kaputt, 0600); }
+    if (!ax_write_atomic($p['amazon'], $js, 0600)) {
+        if ($weg) { @rename($kaputt, $p['amazon']); }
+        return '';
     }
-    return '';
+    ax_log('INFO', 'Anmeldung: aus der Zweitschrift wiederhergestellt'
+        . ($weg ? ', die unbrauchbare Datei liegt als ' . basename($kaputt) . ' daneben.' : '.'));
+    return ax_t('MELDUNG.AMZ_AUS_ZWEIT');
 }
 
 /**
@@ -4671,7 +4688,7 @@ function ax_mqtt_gateway_info()
     $d = json_decode((string) @file_get_contents($p['general']), true);
     if (!is_array($d) || !isset($d['Mqtt']) || !is_array($d['Mqtt'])) { return $aus; }
     $aus['gefunden'] = true;
-    $aus['autostart'] = !empty($d['Mqtt']['Gatewayautostart']);
+    $aus['autostart'] = gesund_autostart(isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : null);
     $aus['fassung'] = isset($d['Mqtt']['Gatewayversion']) ? (int) $d['Mqtt']['Gatewayversion'] : 1;
     return $aus;
 }
@@ -6937,50 +6954,69 @@ function ax_sicherung_bauen(array $cfg, $mit_amazon)
 }
 
 /* ==================================================================
- * Befund (Healthcheck, Reiter Test) - eine Funktion fuer alle
+ * Healthcheck
  * ================================================================== */
 
-/**
- * Die Lage in Zeilen: array(status, text) mit Status nach LoxBerry
- * (3 Fehler, 4 Warnung, 5 in Ordnung, 6 Hinweis). Kein Netz.
- */
-function ax_befund()
+/** Die Fakten fuer den Healthcheck (gesund.php); kein Netz, fragt weder Amazon noch Docker. */
+function ax_gesund_lage()
 {
-    $z = array();
+    $p = ax_paths();
     $cfg = ax_config();
-    if (empty($cfg['aktiv'])) { $z[] = array(6, ax_t('BEFUND.AUS')); }
     $l = ax_amazon_lage();
     $bef = ax_anmeldung_befund();
-    if (!$l['datei']) {
-        $z[] = array(4, ax_t('BEFUND.KEINE_ANMELDUNG'));
-    } elseif (!$l['form']) {
-        $z[] = array(3, ax_t('BEFUND.ANMELDUNG_FORM'));
-    } elseif ($bef['befund'] === 'ABGELAUFEN') {
-        $z[] = array(3, ax_t('BEFUND.ABGELAUFEN'));
-    } elseif ($bef['befund'] !== '' && $bef['befund'] !== 'OK') {
-        $z[] = array(4, sprintf(ax_t('BEFUND.AMAZON_GESTOERT'), ax_grund_text($bef['befund'])));
+    $takt = ax_alter(ax_takt_lesen()['ts']);
+    $bestaetigt = ax_alter(isset($bef['bestaetigt']) ? $bef['bestaetigt'] : 0);
+    $hue = ax_hue_soll($cfg);
+    $zahl = 0; $on = 0;
+    $fehlt = !$l['form'] && ax_amazon_zweitschrift() !== '';
+    $b = array(gesund_b_konfig(ax_config_lage()['zustand'] === 'kaputt'), empty($cfg['aktiv']) ? gesund_b_aus() : null,
+        gesund_b_rechte($p['amazon']), $fehlt ? array(3, gesund_t('KONFIG_FEHLT'))
+            : ($l['datei'] ? null : gesund_b_einrichten(ax_t('REITER.AMAZON'))));
+    if ($l['datei'] || $fehlt || $hue) { $b[] = gesund_b_alter('LAUF', $takt, AX_OK_GRENZE_S); }
+    $ein = $l['datei'] && !$fehlt && !empty($cfg['aktiv']);
+    if ($ein && !$l['form']) {
+        $b[] = array(3, ax_t('GESUND.ANMELDUNG_FORM'));
+    } elseif ($ein && $bef['befund'] === 'ABGELAUFEN') {
+        $b[] = array(3, ax_t('GESUND.ABGELAUFEN'));
+    } elseif ($ein) {
+        if (!function_exists('curl_init')) { $b[] = array(3, ax_t('GESUND.CURL')); }
+        $alt = gesund_b_alter('ABRUF', $bestaetigt, AX_GERAETE_S, 3 * AX_STATUS_S);
+        $b[] = $alt;
+        if ($alt && $bef['befund'] !== '' && $bef['befund'] !== 'OK') { $b[] = array($alt[0], sprintf(ax_t('GESUND.AMAZON'), ax_grund_text($bef['befund']))); }
+        $weg = array(); $standard = '';
+        $st = ax_geraete();
+        foreach ($st ? $st['liste'] : array() as $g) {
+            if (!is_array($g) || !isset($g['normal'], $g['anzeige']) || (isset($g['familie']) && $g['familie'] === 'WHA')) { continue; }
+            $zahl++;
+            if (!empty($g['online'])) { $on++; continue; }
+            $weg[] = $g['anzeige'];
+            if ($g['normal'] === $cfg['standardgeraet']) { $standard = $g['anzeige']; }
+        }
+        if ($st === null) {
+            $b[] = array(ax_takt_lesen()['zaehler'] > 2 ? 4 : 6, ax_t('GESUND.KEINE_LISTE'));     // die ersten Takte nach Anmeldung oder Update
+        } elseif ($zahl === 0) {
+            $b[] = array(4, ax_t('GESUND.KEIN_GERAET'));
+        }
+        if ($weg && ($standard !== '' || $on === 0)) { $b[] = array(4, sprintf(ax_t('GESUND.OFFLINE'), $standard !== '' ? $standard : gesund_aufzaehlung($weg))); }
+        $ab = ax_geraete_abgewiesen();
+        if ($ab && $st !== null && ax_alter($ab['t']) > 3 * AX_STATUS_S) { $b[] = array(4, sprintf(ax_t('GESUND.LISTE'), gesund_dauer(ax_alter($ab['t'])))); }
     }
-    $t = ax_takt_lesen();
-    $alter = ax_alter($t['ts']);
-    if ($alter < 0 || $alter > AX_OK_GRENZE_S) {
-        $z[] = array(3, sprintf(ax_t('BEFUND.TAKT_ALT'), ax_dauer_text($alter)));
+    if ($hue) {
+        // Der Messstand nennt Start, Ende und Fehler; nach einem Neustart startet der Takt den Dienst nach.
+        $h = ax_hue_lesen(ax_hue_art($cfg));
+        $steht = $h['start'] === 0 || $h['ende'] > 0
+            || (ax_hue_soll_lb($cfg) && is_dir('/proc/self') && !is_dir('/proc/' . $h['pid']));
+        $lz = gesund_laufzeit();
+        if ($steht && $lz >= 0 && $lz <= AX_OK_GRENZE_S) {
+            $b[] = array(6, gesund_t('HOCHFAHREN', gesund_dauer($lz), gesund_t('DIENST_FOLGT')));
+        } elseif ($steht) {
+            $b[] = array(4, ax_t('GESUND.HUE') . ($h['fehler'] !== '' ? ' ' . sprintf(ax_t('GESUND.HUE_GRUND'), ax_grund_text($h['fehler'])) : ''));
+        }
     }
-    if (!function_exists('curl_init')) { $z[] = array(3, ax_t('BEFUND.CURL')); }
-    if (!$z) { $z[] = array(5, ax_t('BEFUND.OK')); }
-    return $z;
-}
-
-/** Zusammenfassung: nie besser als der schlechteste Punkt. */
-function ax_befund_gesamt(array $z)
-{
-    $rang = array(3 => 0, 4 => 1, 6 => 2, 5 => 3);
-    $schlecht = 5;
-    $texte = array();
-    foreach ($z as $e) {
-        if ($rang[$e[0]] < $rang[$schlecht]) { $schlecht = $e[0]; }
-        $texte[] = $e[1];
-    }
-    return array($schlecht, implode(' ', $texte));
+    $mqtt = !empty($cfg['mqtt_ein']);
+    return array('bereit' => $l['datei'] || $fehlt || $hue, 'befunde' => $b,
+        'gut' => $l['datei'] ? gesund_gut('ABRUF', $bestaetigt, sprintf(ax_t('GESUND.OK'), $zahl, $on)) : gesund_gut('LAUF', $takt),
+        'mqtt' => $mqtt ? 'broker' : '', 'haken' => $mqtt ? ax_v2_haken_soll($cfg) : null);
 }
 
 /* ---------------- Pruefzeilen, die die eigene Oberflaeche zaehlen ---------------- */
@@ -7283,74 +7319,16 @@ function ax_pruef_namen($cfg = null, $namen = null)
 
 /* ---------------- Gateway V2: Selbsttest der Haken (Nachtwelle N7, 1.0.7) ---------------- */
 
-/**
- * Die Abos des MQTT-Gateways V2 aus config/system/subscriptions.json (Subscriptions[].Id je Thema, Noncached):
- * array(Thema => Noncached ja/nein), null = nicht lesbar. Form wie MGiSmart 1.1.28 mg_v2_abos() und Govee 0.9.30
- * gv_mqtt_v2_haken_lage(); die Datei liest ax_v2_haken_lage().
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function ax_v2_abos($daten)
 {
-    if (!is_array($daten)) {
-        return null;
-    }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) {
-            $liste = $daten[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = $e[$k];
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/**
- * Soll gegen Ist, rein (liest nichts): array(1|0, fehlt[], noncached_fehlt[], noncached_zu_viel[], angehakt, soll).
- * Soll je Zeile array('thema' => volles Thema, 'name' => Gateway-Name, 'noncached' => bool). Noncached wird in
- * beide Richtungen verglichen: fehlt es, reicht das Gateway einen gleichen Wert nicht weiter (nach einem Neustart
- * des Miniservers bleibt der Eingang dann leer); steht es zu viel, geht jeder Wert erneut an den Miniserver.
- */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function ax_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc_fehlt = array();
-    $nc_zuviel = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ($e['noncached'] && !$abo[$e['thema']]) {
-            $nc_fehlt[] = $e['name'];
-        } elseif (!$e['noncached'] && $abo[$e['thema']]) {
-            $nc_zuviel[] = $e['name'];
-        }
-    }
-    return array(($fehlt || $nc_fehlt || $nc_zuviel) ? 0 : 1, $fehlt, $nc_fehlt, $nc_zuviel, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
