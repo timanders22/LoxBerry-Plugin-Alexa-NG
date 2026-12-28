@@ -1,6 +1,6 @@
 # LoxBerry-Plugin: Alexa NG
 
-Version 1.0.29
+Version 1.0.30
 
 Lässt **Amazon-Echo-Geräte** sprechen, was Loxone oder ein anderes Plugin
 sagen will: Ansagen an ein Gerät, an eine Gruppe oder an alle, Lautstärke
@@ -15,6 +15,15 @@ Hue-Probe auf eigener Netzadresse (ab Werk aus).
 > Routinen, Musik-Probe, Radio je Zone an einem Echo und die Hue-Nachbildung
 > mit den Lampen für Alexa – siehe „Am Echo gemessen“ unter „Fassung 1.0.0“.
 > Was noch aussteht, steht unter „Noch am Gerät zu messen“.
+
+## Neu in 1.0.30
+
+- **Abgelaufene Anmeldung nur einmal gemeldet:** Lehnt Amazon die Anmeldung ab, kommt genau eine Meldung, bis Sie sich neu angemeldet haben. Bisher kam dieselbe Meldung erneut, wenn dazwischen einmal das Internet ausfiel oder Amazon nicht antwortete. Eine schon vor dem Update gemeldete Ablehnung wird nicht wiederholt, und auch wenn sich der Datenordner nicht beschreiben lässt, bleibt es bei einer Meldung.
+- **Plugin ausgeschaltet und wieder eingeschaltet:** Ist die Anmeldung bei Amazon nach dem Wiedereinschalten weiter abgelaufen, kommt eine neue Meldung; bisher blieb sie aus.
+- **Ansagen und SignalBot:** Steht dieselbe Meldung mehrfach in der Warteliste, geht sie nur einmal hinaus. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wer die Ansage ausschaltet, während eine Meldung noch auf das Ende der Sperre wartet, bekommt sie über SignalBot, sofern das eingeschaltet ist.
+- **Volle oder gesperrte Speicherkarte:** Ließ sich der Datenordner nicht beschreiben, fragte das Plugin bei jedem Lauf bei Amazon an statt halbstündlich, und der Healthcheck meldete einen stehenden Lauf. Jetzt bleibt der Abstand erhalten, und der Healthcheck nennt den Datenordner als Grund.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung der abgelaufenen Anmeldung nach, sobald er wieder da ist. Bisher ging sie verloren.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut. Sie zählt im LoxBerry jetzt als Meldung dieses Plugins; bisher zählte sie als Meldung des Systems. Danach richtet sich, ob der LoxBerry dazu eine E-Mail schickt.
 
 ## Neu in 1.0.29
 

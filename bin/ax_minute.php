@@ -44,8 +44,9 @@ ini_set('error_log', $ax_p['log']);
 $ax_cfg = ax_config();
 if (!$ax_cfg['abgleich_zeiten'] || !is_dir($ax_p['datadir'])) { exit(0); }
 
-$ax_ms = @fopen($ax_p['datadir'] . '/minute.lock', 'ce');
-if ($ax_ms === false) { $ax_ms = @fopen($ax_p['datadir'] . '/minute.lock', 'c'); }
+$ax_so = meld_ort($ax_p['datadir'] . '/minute.lock');
+$ax_ms = @fopen($ax_so, 'ce');
+if ($ax_ms === false) { $ax_ms = @fopen($ax_so, 'c'); }
 if ($ax_ms === false || !flock($ax_ms, LOCK_EX | LOCK_NB)) { exit(0); }   // ein Minutentakt laeuft schon
 
 try {

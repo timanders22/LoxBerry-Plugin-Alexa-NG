@@ -260,6 +260,19 @@ function ax_json_lesen($datei)
     return $d;
 }
 
+/** Ein kleiner Stand (takt, bremse, abgleich, protokollbremse) aus dem Datenordner oder, solange der sich nicht beschreiben laesst, aus dem Ersatz. */
+function ax_stand_lesen($name)
+{
+    $f = ax_paths()['datadir'] . '/' . $name . '.json';
+    return ax_json_lesen(is_file(meld_merker_ersatz($f)) ? meld_merker_ersatz($f) : $f);
+}
+
+function ax_stand_schreiben($name, array $daten, $rechte)
+{
+    $js = json_encode($daten, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $js !== false && meld_merker_schreiben(ax_paths()['datadir'] . '/' . $name . '.json', $js, $rechte) !== '';
+}
+
 /* ==================================================================
  * Konfiguration
  * ================================================================== */
@@ -1111,7 +1124,7 @@ function ax_amazon_loeschen()
     $p = ax_paths();
     $weg = 0;
     foreach (array($p['backup_amz'], $p['amazon'], $p['amazon'] . '.kaputt', $p['datadir'] . '/sitzung.json',
-                   $p['datadir'] . '/anmeldung.json', $p['datadir'] . '/pkce.json') as $f) {
+                   $p['datadir'] . '/anmeldung.json', meld_merker_ersatz($p['datadir'] . '/anmeldung.json'), $p['datadir'] . '/pkce.json') as $f) {
         if (is_file($f)) {
             // Ueberschreiben vor dem Loeschen erschwert das Wiederfinden - auf
             // Flash und Journal ist das kein sicheres Loeschen (Regeln/06).
@@ -1157,31 +1170,49 @@ function ax_amazon_heilen()
 
 /**
  * Befund der Anmeldung (data/anmeldung.json): OK, ABGELAUFEN, AMAZON,
- * AMAZON_RATE, NETZ, AMAZON_UNERWARTET. Beim Wechsel nach ABGELAUFEN genau
- * eine Benachrichtigung (notify_ext, Regeln/03). $bestaetigt: Amazon hat die
- * Anmeldung gerade angenommen.
+ * AMAZON_RATE, NETZ, AMAZON_UNERWARTET. ABGELAUFEN meldet genau einmal
+ * (notify_ext, Regeln/03), bis Amazon eine Anmeldung wieder annimmt
+ * ($bestaetigt) - ein Netzfehler dazwischen loescht den Merker nicht.
  */
 function ax_anmeldung_befund($befund = null, $code = 0, $bestaetigt = false)
 {
-    $p = ax_paths();
-    $f = $p['datadir'] . '/anmeldung.json';
-    $alt = ax_json_lesen($f);
-    if (!is_array($alt)) { $alt = array('befund' => '', 'zeit' => 0, 'bestaetigt' => 0, 'code' => 0); }
+    $f = ax_paths()['datadir'] . '/anmeldung.json';
+    $alt = json_decode(meld_merker_lesen($f), true);
+    $alt = (is_array($alt) ? $alt : array()) + array('befund' => '', 'zeit' => 0, 'bestaetigt' => 0, 'code' => 0);
     if ($befund === null) { return $alt; }
     $neu = $alt;
     $neu['befund'] = (string) $befund;
     $neu['zeit'] = time();
     $neu['code'] = (int) $code;
-    if ($bestaetigt) { $neu['bestaetigt'] = time(); }
-    if ($befund === 'ABGELAUFEN' && $alt['befund'] !== 'ABGELAUFEN') {
+    if ($bestaetigt) { $neu['bestaetigt'] = time(); unset($neu['abgelaufen_gemeldet']); }
+    $gemeldet = ax_anmeldung_gemeldet($alt);
+    if (!$bestaetigt && ($gemeldet || $befund === 'ABGELAUFEN') && empty($alt['abgelaufen_gemeldet'])) { $neu['abgelaufen_gemeldet'] = time(); }
+    if ($befund === 'ABGELAUFEN' && !$gemeldet) {
         ax_log('ERROR', 'Anmeldung: Amazon hat das Erneuerungs-Token abgelehnt - neu anmelden (Reiter Amazon-Anmeldung).');
         ax_benachrichtigen(3, ax_t('MELDUNG.NOTIFY_ABGELAUFEN'));
         if (ax_ansage_anlass_an('abgelaufen')) {     // 1.0.8: ueber einen anderen Lautsprecher
+            ax_meld_nachholen('abgelaufen', 2, time());
             ax_ansage_legen(array(array('schluessel' => 'abgelaufen', 'text' => ax_t('ANSAGEPLUGIN.SATZ_ABGELAUFEN'))));
         }
     }
-    ax_write_json($f, $neu, 0644);
+    if (!ax_nur_lesen()) { meld_merker_schreiben($f, json_encode($neu)); }
     return $neu;
+}
+
+/** Ist die Ablehnung schon gemeldet? Bis 1.0.29 stand das nur im Befund. */
+function ax_anmeldung_gemeldet(array $a)
+{
+    return isset($a['abgelaufen_gemeldet']) ? !empty($a['abgelaufen_gemeldet']) : $a['befund'] === 'ABGELAUFEN';
+}
+
+/** Je Takt: ausgeschaltet still vergessen, dass die Ablehnung gemeldet war; sonst nachholen, was in die Sperre fiel. */
+function ax_anmeldung_takt($aktiv)
+{
+    $a = ax_anmeldung_befund();
+    $g = ax_anmeldung_gemeldet($a);
+    if (!$aktiv && $g) { meld_merker_schreiben(ax_paths()['datadir'] . '/anmeldung.json', json_encode(array('abgelaufen_gemeldet' => 0) + $a)); }
+    $weg = ax_meld_nachholen('abgelaufen', $aktiv && $g && ax_ansage_anlass_an('abgelaufen') ? 1 : 0, time());
+    if ($weg !== '') { ax_ansage_legen(array(array('schluessel' => 'abgelaufen', 'text' => ax_t('ANSAGEPLUGIN.SATZ_ABGELAUFEN'), 'weg' => $weg))); }
 }
 
 /** Ein Ziel, das diese Linie selbst ist, faellt heraus: Wer abgemeldet ist, kann es nicht ansagen. */
@@ -1435,19 +1466,12 @@ function ax_ansage_warte($fn)
 {
     $d = ax_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -1543,11 +1567,11 @@ function ax_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function ax_ansage_senden($jetzt = null)
+function ax_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = ax_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = ax_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -1556,6 +1580,7 @@ function ax_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= AX_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = ax_ansage_cfg();
         ax_ansage_token_pflegen($conf);
@@ -1569,12 +1594,14 @@ function ax_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { ax_ansage_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             ax_ansage_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && ax_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { ax_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -1601,9 +1628,8 @@ function ax_benachrichtigen($schwere, $text)
     /* bis 1.0.7: das erste Laden des SDK laeuft hier im Bereich dieser Funktion, loxberry_system.php setzt dabei $p (Zeile 18). Danach war $p['plugin'] leer,
      * notify_ext() verwarf die Meldung ("Notification: Missing parameters" auf stderr), und im Cron war es immer das erste Laden. */
     $p = ax_paths();
-    notify_ext(array('PACKAGE' => $p['plugin'], 'NAME' => 'Alexa NG', 'MESSAGE' => (string) $text,
-                     'SEVERITY' => (int) $schwere));
-    return true;
+    return meld_glocke(array('PACKAGE' => $p['plugin'], 'NAME' => 'Alexa NG', 'MESSAGE' => (string) $text,
+                     'SEVERITY' => (int) $schwere), ax_paths()['datadir']);
 }
 
 /* ==================================================================
@@ -2294,14 +2320,14 @@ function ax_geraete_abgewiesen_merken($grund, $amazon, $bekannt)
     $alt = ax_geraete_abgewiesen();
     if ($grund === '') {
         if ($alt) {
-            @unlink($f);
+            meld_merker_schreiben($f, '');
             ax_log('INFO', 'Geraete: Amazon meldet wieder bekannte Geraete - die Geraeteliste ist erneuert.');
         }
         return;
     }
     $neu = array('t' => $alt ? $alt['t'] : time(), 'zuletzt' => time(), 'grund' => $grund, 'amazon' => (int) $amazon,
                  'bekannt' => (int) $bekannt, 'zahl' => ($alt ? $alt['zahl'] : 0) + 1);
-    ax_write_json($f, $neu, 0644);
+    meld_merker_schreiben($f, json_encode($neu));
     if (!$alt) {
         ax_log('WARN', 'Geraete: Amazon meldet ' . (int) $amazon . ' Geraet(e), keines der ' . (int) $bekannt
             . ' bekannten (' . $grund . ') - die gespeicherte Geraeteliste bleibt. Wiederholt sich das, im Reiter Geraete'
@@ -2313,7 +2339,7 @@ function ax_geraete_abgewiesen_merken($grund, $amazon, $bekannt)
 function ax_geraete_abgewiesen()
 {
     $p = ax_paths();
-    $d = ax_json_lesen($p['datadir'] . '/geraete_abgewiesen.json');
+    $d = json_decode(meld_merker_lesen($p['datadir'] . '/geraete_abgewiesen.json'), true);
     if (!is_array($d) || !isset($d['t'], $d['grund']) || !in_array($d['grund'], array('AMAZON_LEER', 'AMAZON_FREMD'), true)) { return null; }
     return array('t' => (int) $d['t'], 'zuletzt' => isset($d['zuletzt']) ? (int) $d['zuletzt'] : (int) $d['t'], 'grund' => $d['grund'],
                  'amazon' => isset($d['amazon']) ? (int) $d['amazon'] : 0, 'bekannt' => isset($d['bekannt']) ? (int) $d['bekannt'] : 0,
@@ -2376,7 +2402,7 @@ function ax_abgleich_online($st)
 function ax_abgleich_lesen()
 {
     $p = ax_paths();
-    $d = ax_json_lesen($p['datadir'] . '/abgleich.json');
+    $d = ax_stand_lesen('abgleich');
     if (!is_array($d)) { $d = array(); }
     $aus = array('letzter' => null, 'gebremst' => null, 'zahl' => array(), 'zahl_gebremst' => 0, 'zeiten' => array());
     $text = function ($x, $muster, $max) { return is_string($x) ? substr((string) preg_replace($muster, '', $x), 0, $max) : ''; };
@@ -2423,7 +2449,7 @@ function ax_abgleich_schreiben(array $z)
     $zeiten = $z['zeiten'];
     if (count($zeiten) > 60) { ksort($zeiten); $zeiten = array_slice($zeiten, -60, null, true); }
     unset($z['zeiten']);
-    $ok = ax_write_json($p['datadir'] . '/abgleich.json', $z, 0644);
+    $ok = ax_stand_schreiben('abgleich', $z, 0644);
     if ($zeiten || is_file($p['abgleichzeiten'])) {
         $ok = ax_write_json($p['abgleichzeiten'], array('zeiten' => $zeiten), 0644) && $ok;
     }
@@ -3055,7 +3081,7 @@ function ax_sperre($warte = AX_SPERRE_WARTE_S)
 {
     $p = ax_paths();
     if (!is_dir($p['datadir'])) { @mkdir($p['datadir'], 0775, true); }
-    $fh = @fopen($p['datadir'] . '/amazon.lock', 'c');
+    $fh = @fopen(meld_ort($p['datadir'] . '/amazon.lock'), 'c');
     if ($fh === false) { return null; }
     $ende = microtime(true) + $warte;
     do {
@@ -3079,8 +3105,7 @@ function ax_sperre_frei($fh)
 
 function ax_bremse_lesen()
 {
-    $p = ax_paths();
-    $b = ax_json_lesen($p['datadir'] . '/bremse.json');
+    $b = ax_stand_lesen('bremse');
     if (!is_array($b)) { $b = array(); }
     foreach (array('fenster', 'abstand', 'stunde', 'musik_stunde', 'laut_lauf') as $k) {
         if (!isset($b[$k]) || !is_array($b[$k])) { $b[$k] = array(); }
@@ -3098,7 +3123,6 @@ function ax_bremse_lesen()
 
 function ax_bremse_schreiben(array $b)
 {
-    $p = ax_paths();
     $jetzt = time();
     foreach (array('fenster', 'abstand') as $k) {
         foreach ($b[$k] as $sch => $e) {
@@ -3109,7 +3133,7 @@ function ax_bremse_schreiben(array $b)
     foreach ($b['laut_lauf'] as $sch => $e) {
         if (!is_array($e) || !isset($e['bis']) || (int) $e['bis'] <= $jetzt) { unset($b['laut_lauf'][$sch]); }
     }
-    return ax_write_json($p['datadir'] . '/bremse.json', $b, 0600);
+    return ax_stand_schreiben('bremse', $b, 0600);
 }
 
 /**
@@ -4372,8 +4396,7 @@ function ax_check($feld)
 /** Der Takt-Zustand (data/takt.json). */
 function ax_takt_lesen()
 {
-    $p = ax_paths();
-    $t = ax_json_lesen($p['datadir'] . '/takt.json');
+    $t = ax_stand_lesen('takt');
     if (!is_array($t)) { $t = array(); }
     return $t + array('ts' => 0, 'zaehler' => -1, 'ok' => 0, 'status_ts' => 0, 'geraete_ts' => 0,
                       'dienst_versuch' => 0, 'voll_ts' => 0, 'hue_versuch' => 0, 'hue_d_versuch' => 0);
@@ -6390,8 +6413,7 @@ function ax_log($stufe, $text)
 function ax_log_wenn_neu($schluessel, $stufe, $text, $sekunden = 3600)
 {
     $p = ax_paths();
-    $f = $p['datadir'] . '/protokollbremse.json';
-    $d = is_dir($p['datadir']) ? ax_json_lesen($f) : null;
+    $d = is_dir($p['datadir']) ? ax_stand_lesen('protokollbremse') : null;
     if (!is_array($d)) { $d = array(); }
     $k = preg_replace('/[^A-Za-z0-9_]/', '_', $schluessel);
     clearstatcache(true, $p['log']);
@@ -6400,16 +6422,9 @@ function ax_log_wenn_neu($schluessel, $stufe, $text, $sekunden = 3600)
     ax_log($stufe, $text);
     $d[$k] = time();
     if (count($d) > 200) { asort($d); $d = array_slice($d, -150, null, true); }
-    // F9 (1.0.6): wie ax_fehlversuch() den Nur-Lese-Betrieb kurz aufheben - sonst wurde der Zeitstempel am
-    // unangemeldeten Endpunkt nie gespeichert und die Bremse wirkte nie. Geschrieben wird nur in einen schon
-    // vorhandenen Datenordner und nur diese Laufzeitdatei (gleichartig fehlversuche.json), nie die Konfiguration;
-    // hoechstens einmal je $sekunden und Schluessel, weil nur nach einer Protokollzeile.
-    if (is_dir($p['datadir'])) {
-        $alt = ax_nur_lesen();
-        ax_nur_lesen(false);
-        ax_write_json($f, $d, 0600);
-        ax_nur_lesen($alt);
-    }
+    // Auch im Nur-Lese-Betrieb des unangemeldeten Endpunkts: nur mit vorhandenem Datenordner und nur diese Laufzeitdatei,
+    // nie die Konfiguration; hoechstens einmal je $sekunden und Schluessel, weil nur nach einer Protokollzeile.
+    if (is_dir($p['datadir'])) { ax_stand_schreiben('protokollbremse', $d, 0600); }
 }
 
 /** Das Protokollende rueckwaerts mit fseek. */
@@ -7894,6 +7909,19 @@ function ax_meld_nur_ansage(array $l, $cfg = null)
         $aus[] = $e;
     }
     return $aus;
+}
+
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function ax_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = ax_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = ax_ansage_cfg();
+        $a = strtok($s, '|');
+        return array('block' => ax_meld_block($c), 'm' => ax_meld_block($c)['sperre_min'], 'a' => ax_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => ax_ansage_anlass_sprache($a, $c) && ansage_hoerbar(ax_tts($c), ax_ansage_regeln($c), ax_ansage_k()));
+    });
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */

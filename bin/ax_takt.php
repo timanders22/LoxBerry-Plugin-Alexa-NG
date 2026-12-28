@@ -99,12 +99,15 @@ try {
         . substr($ax_bw->getMessage(), 0, 200), 3600);
 }
 
+meld_glocke(null, $ax_p['datadir'], $ax_p['lbhome'] . '/libs/phplib/loxberry_log.php');     // was der Webserver nicht annahm
+
 /* ---------------- Ein Takt ---------------- */
 if (!is_dir($ax_p['datadir'])) { @mkdir($ax_p['datadir'], 0775, true); }
 /* 1.0.22 (Haertung, Befund eines fremden Pruefers 21.11.2026): takt.lock mit close-on-exec ('e', PHP ab 7.0.16), damit
  * kein Kind des Takts (hue_dienst.sh -> ax_hue.php, hue_vorgang.php) die Sperre erbt. Gelingt 'ce' nicht, wie bisher 'c'. */
-$ax_sp = @fopen($ax_p['datadir'] . '/takt.lock', 'ce');
-if ($ax_sp === false) { $ax_sp = @fopen($ax_p['datadir'] . '/takt.lock', 'c'); }
+$ax_so = meld_ort($ax_p['datadir'] . '/takt.lock');
+$ax_sp = @fopen($ax_so, 'ce');
+if ($ax_sp === false) { $ax_sp = @fopen($ax_so, 'c'); }
 if ($ax_sp === false || !flock($ax_sp, LOCK_EX | LOCK_NB)) { exit(0); }   // ein Takt laeuft schon
 
 ax_dienst_pflege();     // 1.0.26: heilen und Lade-Beanstandungen einmal melden (Regeln/05)
@@ -136,6 +139,8 @@ if (!empty($ax_cfg['aktiv']) && $ax_amz && function_exists('curl_init')) {
             if ($ax_faellig_geraete && ax_anmeldung_befund()['befund'] !== 'ABGELAUFEN') {
                 list($ax_g_ok, $ax_g_g) = ax_geraete_holen();
                 if ($ax_g_ok) { $ax_t['geraete_ts'] = time(); } else { $ax_ok = 0; }
+                // Die Liste liess sich nur nicht speichern: der naechste Versuch nach AX_STATUS_S, nicht bei jedem Takt.
+                if ($ax_g_g === 'SCHREIBEN') { $ax_t['geraete_ts'] = time() - AX_GERAETE_S + AX_STATUS_S; }
             }
             ax_sperre_frei($ax_sperre);
         }
@@ -147,6 +152,7 @@ if (!empty($ax_cfg['aktiv']) && $ax_amz && function_exists('curl_init')) {
 } else {
     $ax_ok = 0;
 }
+ax_anmeldung_takt(!empty($ax_cfg['aktiv']));
 
 /* ---------------- Waechter der Hue-Probe (Bauliste alexa4 H1) ----------------
  * Sie laeuft nur, solange der Haken gesetzt ist: fehlt er, haelt der Takt sie
@@ -187,7 +193,7 @@ if (DIRECTORY_SEPARATOR !== '\\' && (ax_hue_soll_docker($ax_cfg) || !empty($ax_h
 
 $ax_t['ts'] = time();
 $ax_t['ok'] = $ax_ok;
-ax_write_json($ax_p['datadir'] . '/takt.json', $ax_t, 0644);
+ax_stand_schreiben('takt', $ax_t, 0644);
 ax_abo_datei($ax_cfg['mqtt_praefix'], true);
 ax_mqtt_takt($ax_cfg, $ax_t, $ax_anmeldung);
 flock($ax_sp, LOCK_UN);
